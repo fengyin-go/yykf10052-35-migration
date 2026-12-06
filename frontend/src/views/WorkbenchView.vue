@@ -6,6 +6,22 @@
         <p class="page-desc">{{ meta.desc }}</p>
       </div>
       <div class="page-actions">
+        <RouterLink
+          v-if="meta.key === 'certificate'"
+          class="btn"
+          data-testid="goto-certificate-migration"
+          to="/certificate-migration"
+        >
+          有效期日期迁移控制台
+        </RouterLink>
+        <RouterLink
+          v-if="meta.key === 'rotate'"
+          class="btn"
+          data-testid="goto-rotate-review"
+          to="/rotate-review"
+        >
+          轮换日期兼容待审清单
+        </RouterLink>
         <button class="btn primary" data-testid="open-create" type="button" @click="openCreate">
           登记{{ meta.entity }}
         </button>
@@ -47,7 +63,19 @@
       </thead>
       <tbody>
         <tr v-for="row in rows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
-          <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
+          <td v-for="column in meta.fields" :key="column">
+            <template v-if="column === '有效期至'">
+              {{ row[column] ?? '—' }}
+              <span
+                v-if="expiryBadge(row)"
+                class="expiry-badge"
+                :class="expiryBadge(row)!.cls"
+                :data-testid="`expiry-badge-${row.id}`"
+                :title="expiryBadge(row)!.title"
+              >{{ expiryBadge(row)!.text }}</span>
+            </template>
+            <template v-else>{{ row[column] ?? '—' }}</template>
+          </td>
           <td>{{ row.status }}</td>
           <td class="row-actions">
             <button
@@ -190,5 +218,36 @@ async function reload() {
   }
 }
 
+/** 证书「有效期至」迁移徽标：旧列仍显示原值，额外提示时区迁移状态（兼容入口）。 */
+function expiryBadge(row: EntryRow): { text: string; cls: string; title: string } | null {
+  const block = (row as unknown as Record<string, unknown>).expiry_migration as
+    | { status?: string; reason?: string }
+    | undefined
+  if (!block || !block.status) return null
+  const mapping: Record<string, { text: string; cls: string }> = {
+    interpreted: { text: '已按时区解释', cls: 'expiry-ok' },
+    missing: { text: '待补日期', cls: 'expiry-warn' },
+    unparseable: { text: '日期待核', cls: 'expiry-bad' },
+  }
+  const mapped = mapping[block.status] ?? { text: block.status, cls: 'expiry-muted' }
+  return { ...mapped, title: block.reason || '证书有效期迁移状态' }
+}
+
 onMounted(reload)
 </script>
+
+<style scoped>
+.expiry-badge {
+  display: inline-block;
+  margin-left: 6px;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.expiry-ok { background: #dcfce7; color: #166534; }
+.expiry-warn { background: #fef3c7; color: #92400e; }
+.expiry-bad { background: #fee2e2; color: #991b1b; }
+.expiry-muted { background: #e2e8f0; color: #475569; }
+</style>

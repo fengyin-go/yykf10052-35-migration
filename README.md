@@ -77,3 +77,54 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 证书有效期迁移（S11）
+
+证书管理旧库的「有效期至」原为自由文本，现已迁移为**可按时区解释的日期**，
+并在部署切换后保留两类兼容入口：存量显示仍读证书行内的 `有效期至` 原始文本，
+轮换策略调用统一走 `app/expiry.py` 的同一套解释规则。
+
+- 解释规则版本：`tz-expiry-v1`（时区由 `CERT_EXPIRY_TZ` 配置，缺省 `Asia/Shanghai`）。
+  - `YYYY-MM-DD`（兼容 `/`、`.`、中文年月日）视为解释时区整日，到期边界为当日 `23:59:59`，
+    文本日期即 `expiry_date`，往返不变；
+  - 带偏移的 ISO 日期时间（`...Z` / `±HH:MM`）保留绝对瞬间，同时给出文本偏移日
+    `expiry_date` 与默认时区投影日 `zone_date`、`instant_utc`；
+  - 空值为 `missing`，无法识别的文本为 `unparseable`：**只保留原值与待核原因，
+    不产生任何日期依据**。
+- 种子场景证书：`C1=2026-12-31`、`C2=""`（迁移期间由管理员补报）、
+  `C3=2026-12-31T16:00:00+00:00`（含时区，两入口指向同一瞬间）。
+- 迁移引擎 `app/migration.py`：逐条落库、断点存 `app_meta`，支持
+  `interrupt_after` 注入中断与幂等复跑；管理员补报追加 `date_versions`
+  （v1 旧值 → v2 补报…），不覆盖历史。部署切换分 `dual → switched` 两步，可中断复跑，
+  兼容入口全程不关闭。
+- 轮换核对 `app/rotation_review.py`：`提交确认` 冻结 `date_basis`（原日期+规则版本），
+  `轮换确认` 落不可变 `date_adoption`（实际采用版本/值/规则+可接续资格）；
+  回查比对采用快照与证书当前版本，检出 `version_changed` / `raw_changed` 冲突。
+
+专用接口（均在 `/api` 下，路由优先于通用 `/{module}/{id}` 分派）：
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `GET /api/certificate/migration/status` | 迁移/切换状态、规则版本、计数、待补证书 |
+| `POST /api/certificate/migration/run` | 执行/断点续跑，body `{codes?, interrupt_after?}` |
+| `POST /api/certificate/migration/switch` | 部署切换/复跑，body `{interrupt_after?}` |
+| `GET/POST /api/certificate/expiry/interpret` | 纯解释兼容入口（旧显示与轮换共用） |
+| `GET /api/certificate/date-pending` | 仍待补/待核日期证书 |
+| `GET /api/certificate/{id}/expiry` | 单证书旧值、版本链、迁移解释视图 |
+| `POST /api/certificate/{id}/date-report` | 管理员补报日期（追加版本） |
+| `GET /api/rotate/pending-review` | 轮换待审清单（原日期/解释后日期/待补证书/采用结果） |
+| `GET /api/rotate/{id}/date-check` | 单条轮换日期兼容核对 |
+| `GET /api/rotate/{id}/date-recheck` | 已办轮换按采用值回查（可复现+冲突） |
+| `POST /api/rotate/date-reproduce` | 输入原值/采用值/规则的纯复现 |
+
+前端入口：侧边栏「证书日期迁移」(`/certificate-migration`) 与
+「轮换日期核对」(`/rotate-review`)。
+
+验收与自测：
+
+```bash
+cd backend
+.venv/bin/python -m pytest tests/ -q            # 含 tests/test_s11_date_migration.py
+.venv/bin/python scripts/s11_http_check.py --spawn   # 62 项端到端断言（含杀进程重启恢复）
+# 或对已运行服务：.venv/bin/python scripts/s11_http_check.py --base http://127.0.0.1:8000
+```

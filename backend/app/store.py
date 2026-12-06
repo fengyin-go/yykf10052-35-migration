@@ -6,18 +6,25 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from typing import Any
 
 from app.seed import SEED_ROWS
 
 
 class Store:
-    def __init__(self):
-        self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
+    def __init__(self, path: str | Path | None = None):
+        self.path = Path(path) if path is not None else Path(
+            os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3")
+        )
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.active = ContextVar("workbench_transaction", default=None)
         with closing(self.connect()) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
+            )
+            # 迁移作业的断点/状态等小文档，按 key 存 JSON，保证中断后可复跑。
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
             )
             db.executemany(
                 "INSERT OR IGNORE INTO modules VALUES (?,?)",
@@ -29,6 +36,27 @@ class Store:
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=10)
+
+    def save_module(self, module: str, rows: list[dict[str, Any]]) -> None:
+        """以独立事务整模块落盘；迁移逐条推进时调用，使中断前进度已持久化。"""
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "UPDATE modules SET records=? WHERE name=?",
+                (json.dumps(rows, ensure_ascii=False), module),
+            )
+
+    def meta_get(self, key: str, default: Any = None) -> Any:
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT value FROM app_meta WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def meta_set(self, key: str, value: Any) -> None:
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "INSERT INTO app_meta(key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, json.dumps(value, ensure_ascii=False)),
+            )
 
     @contextmanager
     def edit(self, module):
